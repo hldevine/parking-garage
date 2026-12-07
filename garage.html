@@ -133,6 +133,7 @@ const CONFIG = {
   // ---- Realism settings (the same in every condition) ----
     walk: { speed: 3.5, halfWidth: 3.0, endGap: 1.5 }, // walking speed in metres per second; how far from the centre line and from each end you can go
     look: { degreesPerPixel: 0.15, maxPitch: 85 },    // how far the view turns per pixel of mouse movement; how far you can look up or down (degrees)
+    showTargets: false,   // the six purple-star search targets (T1-T6); false = not in the garage (no longer used, 2026-12-06)
     probes: { at: [10, 30, 90] },                       // pop-up question after this many seconds of exploring (time spent answering a pop-up doesn't count)
     outside: { photo: 'textures/day_external_4096.jpg', brightness: 1, turn: 2 },   // 360-degree photo seen outside, in control only (see showOutside). A 3.7 MB web copy of day_external.jpg (Unity uses the full 8192 px); '' = the built-in night skyline
     fixtureGlow: 0.5,     // soft glow on the ceiling around each lit fixture (0 = off, 1 = strong)
@@ -662,7 +663,7 @@ const TARGETS = [
   ['T6', LEVELS[1].group, DIV.xNear, 2.05, dividerZ[6] + DIV.post / 2 + 0.005, 0],                // P1: divider post near the far end
 ].map(([name, parent, x, y, z, turn]) => {
   const m = new THREE.Mesh(targetGeo, targetMat.clone());           // each its own material, so its brightness can be set
-  m.name = name; m.position.set(x, y, z); m.rotation.y = turn; parent.add(m); return m;
+  m.name = name; m.position.set(x, y, z); m.rotation.y = turn; m.visible = CONFIG.showTargets; parent.add(m); return m;
 });
 
 // ================= Condition-dependent parts =================
@@ -970,7 +971,7 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-06.2';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-06.3';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
@@ -1241,7 +1242,7 @@ renderer.setAnimationLoop(() => {
   const t = clock.getElapsedTime();
   if (started) recordFrame(performance.now());
     walk();
-  if (started && t - lastTargetCheck > TARGET_CHECK_SECONDS && !renderer.xr.isPresenting) {    // log each target the first time it is in view
+  if (CONFIG.showTargets && started && t - lastTargetCheck > TARGET_CHECK_SECONDS && !renderer.xr.isPresenting) {    // log each target the first time it is in view
     lastTargetCheck = t;
     targetsInView().forEach((pixels, i) => { if (pixels >= TARGET_SEEN_PIXELS && !seenTargets.has(i)) { seenTargets.add(i); logEvent('target_seen', TARGETS[i].name); } });
   }
