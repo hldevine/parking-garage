@@ -134,6 +134,7 @@ const CONFIG = {
     walk: { speed: 3.5, halfWidth: 3.0, endGap: 1.5 }, // walking speed in metres per second; how far from the centre line and from each end you can go
     look: { degreesPerPixel: 0.15, maxPitch: 85 },    // how far the view turns per pixel of mouse movement; how far you can look up or down (degrees)
     showTargets: false,   // the six purple-star search targets (T1-T6); false = not in the garage (no longer used, 2026-12-06)
+    fullscreenOnBegin: true,   // "Click to begin" also makes the garage fill the whole screen (inside Qualtrics, just the garage frame); Esc leaves it
     probes: { at: [60], words: 1 },                     // pop-up question after this many seconds of exploring (time spent answering a pop-up doesn't count),
                                                         // with this many answer boxes (1 to 3). Earlier: { at: [10, 30, 90], words: 3 }
     outside: { photo: 'textures/day_external_4096.jpg', brightness: 1, turn: 2 },   // 360-degree photo seen outside, in control only (see showOutside). A 3.7 MB web copy of day_external.jpg (Unity uses the full 8192 px); '' = the built-in night skyline
@@ -972,13 +973,14 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-13.1';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-14.1';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 const AREA_CODES = { upperAisle: 'UA', upperCross: 'UC', ramp: 'R', lowerCross: 'LC', lowerAisle: 'LA' };
 const EVENT_CODES = { page_loaded: 'L', condition_shown: 'C', assets_loaded: 'A', begin: 'B', entered_area: 'E', target_seen: 'T', focus_lost: 'F-', focus_back: 'F+',
-  page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-' };
+  page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-',
+  fullscreen_on: 'S+', fullscreen_off: 'S-', fullscreen_failed: 'SX' };
 const LOG_PIECES = 4, LOG_PIECE_CHARS = 900;                            // the event log goes into event_log_1..4, each under 1,000 characters
 let distanceWalked = 0, resultsQueued = false, resultsSent = 0;
 const frameBins = new Uint32Array(201);                                 // how many frames took 0, 1, ... 200+ ms (only after the start click)
@@ -1081,8 +1083,23 @@ function begin() {
   started = true; lastWalkTime = performance.now();
   $('start-screen').hidden = true; $('bar').hidden = false;
   logEvent('begin');
-  window.focus(); lockPointer();
+  window.focus();
+  if (CONFIG.fullscreenOnBegin && !document.fullscreenElement && !document.webkitFullscreenElement) enterFullscreen();
+  else lockPointer();
 }
+// Full screen, then the mouse lock (both need the click; asking one after the other keeps browsers from refusing the second)
+function enterFullscreen() {
+  const el = document.documentElement, request = el.requestFullscreen || el.webkitRequestFullscreen;
+  const failed = e => { logEvent('fullscreen_failed', e && e.name ? e.name : 'refused'); lockPointer(); };
+  try {
+    const p = request ? request.call(el) : null;
+    if (!request) failed({ name: 'not supported' });
+    else if (p && p.then) p.then(lockPointer, failed);
+    else setTimeout(lockPointer, 300);                     // older Safari: no promise
+  } catch (e) { failed(e); }
+}
+const onFullscreenChange = () => logEvent(document.fullscreenElement || document.webkitFullscreenElement ? 'fullscreen_on' : 'fullscreen_off');
+document.addEventListener('fullscreenchange', onFullscreenChange); document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 $('begin').addEventListener('click', begin);
 
 // ---- Pop-up question (CONFIG.probes, wording in GARAGE_TEXT) ----
