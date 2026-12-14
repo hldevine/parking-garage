@@ -973,14 +973,14 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-14.2';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-14.3';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 const AREA_CODES = { upperAisle: 'UA', upperCross: 'UC', ramp: 'R', lowerCross: 'LC', lowerAisle: 'LA' };
 const EVENT_CODES = { page_loaded: 'L', condition_shown: 'C', assets_loaded: 'A', begin: 'B', entered_area: 'E', target_seen: 'T', focus_lost: 'F-', focus_back: 'F+',
   page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-',
-  fullscreen_on: 'S+', fullscreen_off: 'S-', fullscreen_failed: 'SX' };
+  fullscreen_on: 'S+', fullscreen_off: 'S-', fullscreen_failed: 'SX', fullscreen_asked: 'SQ' };
 const LOG_PIECES = 4, LOG_PIECE_CHARS = 900;                            // the event log goes into event_log_1..4, each under 1,000 characters
 let distanceWalked = 0, resultsQueued = false, resultsSent = 0;
 const frameBins = new Uint32Array(201);                                 // how many frames took 0, 1, ... 200+ ms (only after the start click)
@@ -1020,7 +1020,7 @@ function currentResults() {
   const seen = after.filter(e => e[2] === 'target_seen');
   // Compact event log: code@ms after the start click (negative = before it), e.g. B@0|E:UC@21857|T:T3@30120
   let log = events.filter(e => EVENT_CODES[e[2]]).map(e => {
-    const code = EVENT_CODES[e[2]], d = e[2] === 'entered_area' ? AREA_CODES[e[3]] : e[2] === 'target_seen' ? e[3] : e[2] === 'condition_shown' || e[2] === 'probe_shown' ? e[3] : e[2] === 'probe_answered' ? e[3].replace(' skipped', 's') : e[2] === 'error' ? e[3].slice(0, 40).replace(/[|@]/g, ' ') : '';
+    const code = EVENT_CODES[e[2]], d = e[2] === 'entered_area' ? AREA_CODES[e[3]] : e[2] === 'target_seen' ? e[3] : e[2] === 'condition_shown' || e[2] === 'probe_shown' ? e[3] : e[2] === 'probe_answered' ? e[3].replace(' skipped', 's') : e[2] === 'error' || e[2] === 'fullscreen_failed' ? e[3].slice(0, 40).replace(/[|@]/g, ' ') : '';
     return (d ? code + ':' + d : code) + '@' + rel(+e[1]);
   }).join('|');
   const room = LOG_PIECES * LOG_PIECE_CHARS;
@@ -1084,9 +1084,14 @@ function begin() {
   $('start-screen').hidden = true; $('bar').hidden = false;
   logEvent('begin');
   window.focus();
-  if (CONFIG.fullscreenOnBegin && !document.fullscreenElement && !document.webkitFullscreenElement) enterFullscreen();
+  if (CONFIG.fullscreenOnBegin && inSurveyFrame()) {     // inside Qualtrics: the survey page makes this frame fill the screen (like a YouTube video),
+    logEvent('fullscreen_asked');                         // because Qualtrics strips the frame's own permission to go full screen
+    window.parent.postMessage({ source: 'garage', version: 1, request: 'fullscreen' }, parentOrigin);
+    lockPointer();
+  } else if (CONFIG.fullscreenOnBegin && !document.fullscreenElement && !document.webkitFullscreenElement) enterFullscreen();
   else lockPointer();
 }
+function inSurveyFrame() { return window.parent !== window && PARENT_ALLOWED.test(parentOrigin); }
 // Full screen, then the mouse lock (both need the click; asking one after the other keeps browsers from refusing the second)
 function enterFullscreen() {
   const el = document.documentElement, request = el.requestFullscreen || el.webkitRequestFullscreen;
