@@ -973,7 +973,7 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-14.1';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-14.2';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
@@ -1090,13 +1090,16 @@ function begin() {
 // Full screen, then the mouse lock (both need the click; asking one after the other keeps browsers from refusing the second)
 function enterFullscreen() {
   const el = document.documentElement, request = el.requestFullscreen || el.webkitRequestFullscreen;
-  const failed = e => { logEvent('fullscreen_failed', e && e.name ? e.name : 'refused'); lockPointer(); };
+  let settled = false;
+  const lock = () => { if (!settled) { settled = true; lockPointer(); } };
+  const failed = e => { logEvent('fullscreen_failed', e && e.name ? e.name : 'refused'); lock(); };
   try {
     const p = request ? request.call(el) : null;
     if (!request) failed({ name: 'not supported' });
-    else if (p && p.then) p.then(lockPointer, failed);
-    else setTimeout(lockPointer, 300);                     // older Safari: no promise
+    else if (p && p.then) p.then(lock, failed);
+    else setTimeout(lock, 300);                            // older Safari: no promise
   } catch (e) { failed(e); }
+  setTimeout(() => { if (!settled) { logEvent('fullscreen_failed', 'no answer'); lock(); } }, 1000);   // a browser that never answers: lock the mouse anyway
 }
 const onFullscreenChange = () => logEvent(document.fullscreenElement || document.webkitFullscreenElement ? 'fullscreen_on' : 'fullscreen_off');
 document.addEventListener('fullscreenchange', onFullscreenChange); document.addEventListener('webkitfullscreenchange', onFullscreenChange);
