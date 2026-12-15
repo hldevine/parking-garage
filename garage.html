@@ -973,7 +973,7 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-15.1';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-15.2';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
@@ -982,6 +982,30 @@ const EVENT_CODES = { page_loaded: 'L', condition_shown: 'C', assets_loaded: 'A'
   page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', look_unlocked: 'M', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-',
   fullscreen_on: 'S+', fullscreen_off: 'S-', fullscreen_failed: 'SX', fullscreen_asked: 'SQ' };
 const LOG_PIECES = 4, LOG_PIECE_CHARS = 900;                            // the event log goes into event_log_1..4, each under 1,000 characters
+// ---- The path: where the participant is and which way they face, twice a second after "Click to begin" ----
+// Saved in path_1..path_10 as samples "t,x,z,heading,area" joined by ";", all whole numbers:
+//   t = tenths of a second after the start click; x, z = tenths of a metre (the far end of the garage is at negative z);
+//   heading = degrees clockwise from facing the far end (90 = right); area = 1 UA, 2 UC, 3 R, 4 LC, 5 LA (tells the two levels apart).
+// If a long stay fills the fields (after about 4 minutes), every other sample is dropped and the spacing doubles, so the whole visit is always covered.
+const PATH_EVERY_SECONDS = 0.5, PATH_PIECES = 10, PATH_PIECE_CHARS = 900;
+const PATH_AREAS = { upperAisle: 1, upperCross: 2, ramp: 3, lowerCross: 4, lowerAisle: 5 };
+let pathSamples = [], pathTick = 0, pathStep = 1, pathPieces = [];    // pathSamples: [tick, text]; pathStep: keep every pathStep-th tick
+function packPath() {                                                   // into pieces that each end on a whole sample
+  const pieces = [];
+  for (const [, text] of pathSamples) {
+    const last = pieces.length - 1;
+    if (last >= 0 && pieces[last].length + 1 + text.length <= PATH_PIECE_CHARS) pieces[last] += ';' + text; else pieces.push(text);
+  }
+  return pieces;
+}
+function samplePath() {
+  const tick = pathTick++;
+  if (tick % pathStep) return;
+  const p = player.position, heading = ((Math.round(-yaw * 180 / Math.PI) % 360) + 360) % 360;
+  pathSamples.push([tick, [Math.round((performance.now() - beganAt) / 100), Math.round(p.x * 10), Math.round(p.z * 10), heading, PATH_AREAS[zoneName]].join(',')]);
+  pathPieces = packPath();
+  while (pathPieces.length > PATH_PIECES) { pathStep *= 2; pathSamples = pathSamples.filter(s => s[0] % pathStep === 0); pathPieces = packPath(); }
+}
 let distanceWalked = 0, resultsQueued = false, resultsSent = 0;
 const frameBins = new Uint32Array(201);                                 // how many frames took 0, 1, ... 200+ ms (only after the start click)
 let frameCount = 0, lastFrameAt = 0;
@@ -1048,6 +1072,8 @@ function currentResults() {
     r[k + 'skipped'] = p.answeredAt === undefined ? '' : p.words.every(w => !w) ? '1' : '0';   // 1 = closed with every box empty
     r[k + 'at_ms'] = p.shownAt === undefined ? '' : String(rel(p.shownAt)); r[k + 'rt_ms'] = p.answeredAt === undefined ? '' : String(Math.round(p.answeredAt - p.shownAt));
   });
+  for (let i = 0; i < PATH_PIECES; i++) r['path_' + (i + 1)] = pathPieces[i] || '';
+  r.path_n = String(pathSamples.length); r.path_every_s = String(PATH_EVERY_SECONDS * pathStep);
   r.probes_answered = String(probeLog.filter(p => p && p.answeredAt !== undefined && p.words.some(w => w)).length);   // closed with at least one word
   r.probe_ms_total = String(Math.round(probeMsTotal + (probeOpen !== null ? now - probeLog[probeOpen].shownAt : 0)));
   r.probe_open_since_epoch_ms = probeOpen !== null ? String(epochOf(probeLog[probeOpen].shownAt)) : '';
@@ -1083,6 +1109,7 @@ function begin() {
   started = true; lastWalkTime = beganAt = performance.now();
   $('start-screen').hidden = true; $('bar').hidden = false;
   logEvent('begin');
+  samplePath(); setInterval(samplePath, PATH_EVERY_SECONDS * 1000);   // the path (see samplePath)
   window.focus();
   if (CONFIG.fullscreenOnBegin && inSurveyFrame()) {     // inside Qualtrics: the survey page makes this frame fill the screen (like a YouTube video),
     logEvent('fullscreen_asked');                         // because Qualtrics strips the frame's own permission to go full screen
