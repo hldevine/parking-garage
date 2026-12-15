@@ -973,13 +973,13 @@ const logEvent = (name, detail = '') => { events.push([new Date().toISOString(),
 // The participant can click Qualtrics' Next at any moment, so the page sends its running results to the Qualtrics page
 // around it every few seconds and whenever something is logged. Qualtrics keeps the latest copy and saves it at Next
 // (see qualtrics/garage_question.js, which also adds the Next-click time). Every value is a short string.
-const GARAGE_VERSION = '2026-12-14.5';                                  // change when the page changes, so the data says which version ran
+const GARAGE_VERSION = '2026-12-15.1';                                  // change when the page changes, so the data says which version ran
 const RESULTS_EVERY_SECONDS = 2;
 const PARENT_ALLOWED = /^https:\/\/([a-z0-9-]+\.)*qualtrics\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;   // who may receive the results
 const parentOrigin = (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 const AREA_CODES = { upperAisle: 'UA', upperCross: 'UC', ramp: 'R', lowerCross: 'LC', lowerAisle: 'LA' };
 const EVENT_CODES = { page_loaded: 'L', condition_shown: 'C', assets_loaded: 'A', begin: 'B', entered_area: 'E', target_seen: 'T', focus_lost: 'F-', focus_back: 'F+',
-  page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-',
+  page_hidden: 'H-', page_visible: 'H+', pointer_locked: 'P+', pointer_released: 'P-', pointer_lock_failed: 'PX', look_by_drag: 'D', look_unlocked: 'M', error: 'X', probe_shown: 'Q+', probe_answered: 'Q-',
   fullscreen_on: 'S+', fullscreen_off: 'S-', fullscreen_failed: 'SX', fullscreen_asked: 'SQ' };
 const LOG_PIECES = 4, LOG_PIECE_CHARS = 900;                            // the event log goes into event_log_1..4, each under 1,000 characters
 let distanceWalked = 0, resultsQueued = false, resultsSent = 0;
@@ -1020,7 +1020,7 @@ function currentResults() {
   const seen = after.filter(e => e[2] === 'target_seen');
   // Compact event log: code@ms after the start click (negative = before it), e.g. B@0|E:UC@21857|T:T3@30120
   let log = events.filter(e => EVENT_CODES[e[2]]).map(e => {
-    const code = EVENT_CODES[e[2]], d = e[2] === 'entered_area' ? AREA_CODES[e[3]] : e[2] === 'target_seen' ? e[3] : e[2] === 'condition_shown' || e[2] === 'probe_shown' ? e[3] : e[2] === 'probe_answered' ? e[3].replace(' skipped', 's') : e[2] === 'error' || e[2] === 'fullscreen_failed' ? e[3].slice(0, 40).replace(/[|@]/g, ' ') : '';
+    const code = EVENT_CODES[e[2]], d = e[2] === 'entered_area' ? AREA_CODES[e[3]] : e[2] === 'target_seen' ? e[3] : e[2] === 'condition_shown' || e[2] === 'probe_shown' ? e[3] : e[2] === 'probe_answered' ? e[3].replace(' skipped', 's') : e[2] === 'error' || e[2] === 'fullscreen_failed' || e[2] === 'pointer_lock_failed' ? e[3].slice(0, 40).replace(/[|@]/g, ' ') : '';
     return (d ? code + ':' + d : code) + '@' + rel(+e[1]);
   }).join('|');
   const room = LOG_PIECES * LOG_PIECE_CHARS;
@@ -1080,7 +1080,7 @@ renderer.xr.addEventListener('sessionend', () => { camera.position.set(0, CONFIG
 let started = false;
 function begin() {
   if (!assetsReady || started) return;
-  started = true; lastWalkTime = performance.now();
+  started = true; lastWalkTime = beganAt = performance.now();
   $('start-screen').hidden = true; $('bar').hidden = false;
   logEvent('begin');
   window.focus();
@@ -1093,10 +1093,12 @@ function begin() {
   else lockPointer();
 }
 function inSurveyFrame() { return window.parent !== window && PARENT_ALLOWED.test(parentOrigin); }
-let fullscreenWait = null;
+let fullscreenWait = null, surveyFullscreen = false;        // surveyFullscreen: the survey page has made this frame fill the screen
+const inFullscreen = () => surveyFullscreen || !!(document.fullscreenElement || document.webkitFullscreenElement);
 window.addEventListener('message', e => {                 // the survey page's replies: full screen done, refused, or left (Esc)
   const d = e.data;
   if (e.origin !== parentOrigin || !d || d.source !== 'garage-survey' || d.fullscreen === undefined) return;
+  surveyFullscreen = d.fullscreen === '1';
   if (d.fullscreen === '1') logEvent('fullscreen_on'); else if (d.fullscreen === 'off') logEvent('fullscreen_off'); else logEvent('fullscreen_failed', String(d.fullscreen));
   if (fullscreenWait !== null && d.fullscreen !== 'off') {
     clearTimeout(fullscreenWait); fullscreenWait = null;
@@ -1160,20 +1162,32 @@ probeInputs().forEach((input, k, all) => input.addEventListener('keydown', e => 
 setInterval(checkProbes, 100);
 
 // ---- Looking around with pointer lock: the mouse turns the view without dragging; Esc frees the mouse ----
-// If the browser or the Qualtrics frame refuses pointer lock, dragging with the mouse button held turns the view instead.
-let yaw = 0, pitch = 0, dragLogged = false;
+// Switching to full screen often makes the browser release the lock again (2026-12-15 pilot: the view then didn't turn). So:
+//   1. released within RELOCK_MS of "Click to begin": ask again, by itself;
+//   2. not locked when a walking key is pressed: ask again (a key press counts as the user's action, which browsers require);
+//   3. still not locked: in full screen, moving the mouse turns the view anyway; otherwise dragging with the button held does.
+const RELOCK_MS = 1500, WALK_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+let yaw = 0, pitch = 0, dragLogged = false, unlockedLookLogged = false, beganAt = 0;
 function lockPointer() {
+  if (document.pointerLockElement === renderer.domElement) return;
   try {
     const p = renderer.domElement.requestPointerLock();
     if (p && p.catch) p.catch(e => logEvent('pointer_lock_failed', e.name));
   } catch (e) { logEvent('pointer_lock_failed', e.name); }
 }
 renderer.domElement.addEventListener('click', () => { if (started && document.pointerLockElement !== renderer.domElement) lockPointer(); });
-document.addEventListener('pointerlockchange', () => logEvent(document.pointerLockElement === renderer.domElement ? 'pointer_locked' : 'pointer_released'));
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === renderer.domElement;
+  logEvent(locked ? 'pointer_locked' : 'pointer_released');
+  if (!locked && started && probeOpen === null && performance.now() - beganAt < RELOCK_MS) setTimeout(() => { if (probeOpen === null) lockPointer(); }, 100);
+});
+window.addEventListener('keydown', e => { if (started && probeOpen === null && !e.repeat && WALK_KEYS.includes(e.code)) lockPointer(); });
 document.addEventListener('mousemove', e => {
   const locked = document.pointerLockElement === renderer.domElement, dragging = started && (e.buttons & 1) && e.target === renderer.domElement;
-  if (!locked && !dragging) return;
-  if (!locked && !dragLogged) { dragLogged = true; logEvent('look_by_drag'); }   // logged once: this participant looked by dragging
+  const unlockedLook = !locked && !dragging && started && probeOpen === null && inFullscreen();
+  if (!locked && !dragging && !unlockedLook) return;
+  if (unlockedLook && !unlockedLookLogged) { unlockedLookLogged = true; logEvent('look_unlocked'); }   // logged once: the view turned without the lock
+  if (dragging && !locked && !dragLogged) { dragLogged = true; logEvent('look_by_drag'); }   // logged once: this participant looked by dragging
   const perPixel = CONFIG.look.degreesPerPixel * Math.PI / 180, limit = CONFIG.look.maxPitch * Math.PI / 180;
   yaw -= e.movementX * perPixel;
   pitch = Math.max(-limit, Math.min(limit, pitch - e.movementY * perPixel));
